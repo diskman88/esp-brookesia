@@ -2,6 +2,17 @@
  * SPDX-FileCopyrightText: 2025-2026 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: CC0-1.0
+ *
+ * @file ai_agents.cpp
+ * @brief AI Agents 管理模块 - 管理 XiaoZhi、Coze、OpenAI 等 AI Agent 的初始化和事件处理
+ *
+ * 该模块负责：
+ * - AI Agent 的初始化和配置（包括 AFE 音频前端配置）
+ * - Agent 通用事件的处理（唤醒、休眠、启动、停止等）
+ * - 表情动画的更新（根据 Agent 状态显示对应表情）
+ * - WiFi 连接状态监控
+ * - XiaoZhi 激活码接收和处理
+ * - Coze 积分余额不足等事件处理
  */
 #include "sdkconfig.h"
 #include "brookesia/service_manager.hpp"
@@ -14,6 +25,20 @@
 
 using namespace esp_brookesia;
 
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+/////////////////////////// 类型别名定义 //////////////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+/*
+ * 使用 AgentHelper    - Agent 管理器助手，用于管理 Agent 的生命周期和配置
+ * 使用 CozeHelper     - Coze Agent 助手，用于 Coze 平台集成
+ * 使用 OpenaiHelper  - OpenAI Agent 助手，用于 OpenAI 平台集成
+ * 使用 XiaoZhiHelper - 讯飞智心 Agent 助手，用于讯飞语音交互
+ * 使用 EmoteHelper   - 表情动画助手，用于更新设备显示的表情
+ * 使用 AudioHelper   - 音频助手，用于音频播放和控制
+ * 使用 WifiHelper    - WiFi 助手，用于 WiFi 连接状态监控
+ * 使用 DeviceHelper  - 设备助手，用于获取设备能力和配置设备功能
+ */
+
 using AgentHelper = esp_brookesia::agent::helper::Manager;
 using CozeHelper = esp_brookesia::agent::helper::Coze;
 using OpenaiHelper = esp_brookesia::agent::helper::Openai;
@@ -25,6 +50,11 @@ using DeviceHelper = esp_brookesia::service::helper::Device;
 
 #define XIAO_ZHI_AUDIO_URL_PREFIX "file://littlefs/xiaozhi/"
 
+/*
+ * 唤醒词模型相关配置
+ * - AUDIO_WAKEUP_WORD_MODEL_PARTITION_LABEL: 唤醒词模型存储的 Flash 分区名称
+ * - AUDIO_WAKEUP_WORD_MN_LANGUAGE: 唤醒词模型语言，"cn" 表示中文
+ */
 constexpr const char *AUDIO_WAKEUP_WORD_MODEL_PARTITION_LABEL = "model";
 constexpr const char *AUDIO_WAKEUP_WORD_MN_LANGUAGE = "cn";
 
@@ -33,6 +63,19 @@ extern const char coze_private_key_pem_start[] asm("_binary_private_key_pem_star
 extern const char coze_private_key_pem_end[]   asm("_binary_private_key_pem_end");
 #endif // CONFIG_EXAMPLE_AGENTS_ENABLE_COZE
 
+/**
+ * @brief AI Agents 初始化函数
+ *
+ * 初始化 AI Agents 管理系统，包括：
+ * 1. 配置 AFE (Audio Front-End) 音频前端，包括 VAD 和唤醒词检测
+ * 2. 注册 Agent 通用事件处理器
+ * 3. 注册表情动画处理器
+ * 4. 注册 WiFi 事件处理器
+ * 5. 绑定 Agent 管理器服务
+ *
+ * @param config 初始化配置，包含任务调度器、AFE 超时时间等参数
+ * @return true 初始化成功，false 初始化失败
+ */
 bool AI_Agents::init(const Config &config)
 {
     BROOKESIA_CHECK_NULL_RETURN(config.task_scheduler, false, "Task scheduler is not available");
@@ -47,7 +90,10 @@ bool AI_Agents::init(const Config &config)
         return false;
     }
 
-    // Configure the AFE
+    // 配置 AFE 音频前端
+    // AFE 包含两个核心功能：
+    // 1. VAD (Voice Activity Detection) - 语音活动检测，用于检测用户是否在说话
+    // 2. WakeNet - 唤醒词检测，用于检测"Hi ESP"等唤醒词
     AudioHelper::AFE_Config afe_config{
         .vad = AudioHelper::AFE_VAD_Config{},
         .wakenet = AudioHelper::AFE_WakeNetConfig{
@@ -62,15 +108,18 @@ bool AI_Agents::init(const Config &config)
                           );
     BROOKESIA_CHECK_FALSE_RETURN(set_afe_result, false, "Failed to set audio AFE config: %1%", set_afe_result.error());
 
+    // 保存配置参数
     task_scheduler_ = config.task_scheduler;
     emote_animation_duration_ms_ = config.emote_animation_duration_ms;
     agent_restart_delay_s_ = config.agent_restart_delay_s;
     coze_error_show_emote_delay_s_ = config.coze_error_show_emote_delay_s;
 
-    process_agent_general_events();
-    process_emote();
-    process_wifi_events();
+    // 注册各种事件处理器
+    process_agent_general_events();  // 处理 Agent 通用事件（启动、停止、唤醒、休眠等）
+    process_emote();                  // 处理表情动画事件（根据 Agent 状态更新表情）
+    process_wifi_events();            // 处理 WiFi 事件（连接、断开等）
 
+    // 绑定 Agent 管理器服务，建立通信连接
     auto binding = service::ServiceManager::get_instance().bind(AgentHelper::get_name().data());
     BROOKESIA_CHECK_FALSE_RETURN(binding.is_valid(), false, "Failed to bind Agent manager service");
 
@@ -81,6 +130,15 @@ bool AI_Agents::init(const Config &config)
     return true;
 }
 
+/**
+ * @brief Coze Agent 初始化函数
+ *
+ * 初始化 Coze 平台集成的 Agent，包括：
+ * 1. 设置 Coze Agent 的配置信息（API 密钥、设备信息等）
+ * 2. 订阅 Coze 平台事件（如积分余额不足）
+ *
+ * 注意：需要先调用 init() 完成基础初始化
+ */
 void AI_Agents::init_coze()
 {
     if (!CozeHelper::is_available()) {
@@ -94,6 +152,7 @@ void AI_Agents::init_coze()
     BROOKESIA_LOGW("Coze agent is not enabled, skip initialization");
 #else
     BROOKESIA_LOGI("Setting Coze agent info...");
+    // 设置 Coze Agent 配置信息，包括 Coze API 密钥和设备信息
     auto result = AgentHelper::call_function_sync(
                       AgentHelper::FunctionId::SetAgentInfo, CozeHelper::get_name().data(), get_agent_coze_info()
                   );
@@ -103,7 +162,8 @@ void AI_Agents::init_coze()
         BROOKESIA_LOGI("Set Coze agent info successfully");
     }
 
-    // Subscribe to coze event happened event
+    // 订阅 Coze 平台事件
+    // 当 Coze 平台发生事件时（如积分不足、错误等），此回调会被触发
     auto coze_event_happened_slot = [this](const std::string & event_name, const std::string & coze_event) {
         BROOKESIA_LOG_TRACE_GUARD();
 
@@ -115,6 +175,8 @@ void AI_Agents::init_coze()
 
         switch (coze_event_enum) {
         case CozeHelper::CozeEvent::InsufficientCreditsBalance: {
+            // Coze 积分余额不足事件
+            // 延迟后自动重启 Agent，让用户有机会充值
             BROOKESIA_LOGE("Insufficient credits balance");
             BROOKESIA_LOGW("Try to restart agent in %1% seconds...", agent_restart_delay_s_);
 
@@ -131,6 +193,7 @@ void AI_Agents::init_coze()
             break;
         }
         default:
+            // 其他事件暂不处理
             break;
         }
     };
@@ -145,6 +208,14 @@ void AI_Agents::init_coze()
 #endif // CONFIG_EXAMPLE_AGENTS_ENABLE_COZE
 }
 
+/**
+ * @brief OpenAI Agent 初始化函数
+ *
+ * 初始化 OpenAI 平台集成的 Agent，包括：
+ * 设置 OpenAI Agent 的配置信息（API 密钥、模型名称等）
+ *
+ * 注意：需要先调用 init() 完成基础初始化
+ */
 void AI_Agents::init_openai()
 {
     if (!OpenaiHelper::is_available()) {
@@ -158,6 +229,7 @@ void AI_Agents::init_openai()
     BROOKESIA_LOGW("Openai agent is not enabled, skip initialization");
 #else
     BROOKESIA_LOGI("Setting Openai agent info...");
+    // 设置 OpenAI Agent 配置信息，包括 API 密钥和模型参数
     auto result = AgentHelper::call_function_sync(
                       AgentHelper::FunctionId::SetAgentInfo, OpenaiHelper::get_name().data(), get_agent_openai_info()
                   );
@@ -169,6 +241,19 @@ void AI_Agents::init_openai()
 #endif // CONFIG_EXAMPLE_AGENTS_ENABLE_OPENAI
 }
 
+/**
+ * @brief XiaoZhi Agent 初始化函数
+ *
+ * 初始化讯飞智心 XiaoZhi Agent，包括：
+ * 1. 获取设备能力列表（音频播放、显示背光、存储、电池等）
+ * 2. 根据设备能力注册对应的 MCP 服务工具
+ * 3. 订阅 XiaoZhi 激活码接收事件
+ *
+ * XiaoZhi Agent 通过 MCP (Model Context Protocol) 访问设备功能，
+ * 支持音频播放控制、显示控制、存储访问、电池管理等
+ *
+ * 注意：需要先调用 init() 完成基础初始化
+ */
 void AI_Agents::init_xiaozhi()
 {
     if (!XiaoZhiHelper::is_available()) {
@@ -181,8 +266,8 @@ void AI_Agents::init_xiaozhi()
 #if !CONFIG_EXAMPLE_AGENTS_ENABLE_XIAOZHI
     BROOKESIA_LOGW("XiaoZhi agent is not enabled, skip initialization");
 #else
-
-    // Get device capabilities
+    // 第一步：获取设备能力列表
+    // 设备能力描述了硬件支持哪些功能，用于决定注册哪些 MCP 工具
     auto get_device_capabilities_result = DeviceHelper::call_function_sync<boost::json::object>(
             DeviceHelper::FunctionId::GetCapabilities
                                           );
@@ -193,32 +278,40 @@ void AI_Agents::init_xiaozhi()
     DeviceHelper::Capabilities device_capabilities;
     auto convert_result = BROOKESIA_DESCRIBE_FROM_JSON(get_device_capabilities_result.value(), device_capabilities);
     BROOKESIA_CHECK_FALSE_EXIT(convert_result, "Failed to convert device capabilities");
-    // Build device service tools
+
+    // 第二步：根据设备能力构建可用的 MCP 服务工具列表
     std::vector<DeviceHelper::FunctionId> device_functions{
         DeviceHelper::FunctionId::GetCapabilities,
         DeviceHelper::FunctionId::GetBoardInfo,
         DeviceHelper::FunctionId::ResetData
     };
+    // 如果设备支持音频播放器，则添加音量控制、静音控制等工具
     if (device_capabilities.find(std::string(hal::AudioCodecPlayerIface::NAME)) != device_capabilities.end()) {
         device_functions.push_back(DeviceHelper::FunctionId::SetAudioPlayerVolume);
         device_functions.push_back(DeviceHelper::FunctionId::GetAudioPlayerVolume);
         device_functions.push_back(DeviceHelper::FunctionId::SetAudioPlayerMute);
         device_functions.push_back(DeviceHelper::FunctionId::GetAudioPlayerMute);
     }
+    // 如果设备支持显示背光控制，则添加亮度调节、开关控制等工具
     if (device_capabilities.find(std::string(hal::DisplayBacklightIface::NAME)) != device_capabilities.end()) {
         device_functions.push_back(DeviceHelper::FunctionId::SetDisplayBacklightBrightness);
         device_functions.push_back(DeviceHelper::FunctionId::GetDisplayBacklightBrightness);
         device_functions.push_back(DeviceHelper::FunctionId::SetDisplayBacklightOnOff);
         device_functions.push_back(DeviceHelper::FunctionId::GetDisplayBacklightOnOff);
     }
+    // 如果设备支持文件系统存储，则添加文件系统查询工具
     if (device_capabilities.find(std::string(hal::StorageFsIface::NAME)) != device_capabilities.end()) {
         device_functions.push_back(DeviceHelper::FunctionId::GetStorageFileSystems);
     }
+    // 如果设备支持电池管理，则添加电池信息、充电控制等工具
     if (device_capabilities.find(std::string(hal::PowerBatteryIface::NAME)) != device_capabilities.end()) {
         device_functions.push_back(DeviceHelper::FunctionId::GetPowerBatteryInfo);
         device_functions.push_back(DeviceHelper::FunctionId::GetPowerBatteryState);
         device_functions.push_back(DeviceHelper::FunctionId::SetPowerBatteryChargingEnabled);
     }
+
+    // 第三步：向 XiaoZhi Agent 注册设备服务工具
+    // 注册后，XiaoZhi Agent 可以通过 MCP 协议调用这些工具访问设备硬件
     auto add_device_service_tools_result = XiaoZhiHelper::call_function_sync<boost::json::array>(
             XiaoZhiHelper::FunctionId::AddMCP_ToolsWithServiceFunction,
             std::string(DeviceHelper::get_name()),
@@ -230,7 +323,8 @@ void AI_Agents::init_xiaozhi()
     );
     BROOKESIA_LOGI("Added device service tools: %1%", add_device_service_tools_result.value());
 
-    // Subscribe to activation code received event
+    // 第四步：订阅激活码接收事件
+    // 当 XiaoZhi 配网成功后会收到激活码，此时播放语音提示用户
     auto activation_code_received_slot = [this](const std::string & event_name, const std::string & code) {
         BROOKESIA_LOG_TRACE_GUARD();
 
@@ -238,6 +332,7 @@ void AI_Agents::init_xiaozhi()
 
         BROOKESIA_LOGI("[Agent] Got activation code: %1%", code);
 
+        // 在屏幕上显示激活码
         if (EmoteHelper::is_available()) {
             EmoteHelper::call_function_async(
                 EmoteHelper::FunctionId::SetEventMessage,
@@ -245,15 +340,17 @@ void AI_Agents::init_xiaozhi()
             );
         }
 
-        // Build URL list: activation.mp3 followed by digit files (0.mp3 - 9.mp3)
+        // 构建音频 URL 列表：先播放 activation.mp3，然后按顺序播放激活码数字
+        // 例如激活码 "123" 会播放: activation.mp3 -> 1.mp3 -> 2.mp3 -> 3.mp3
         std::vector<std::string> urls;
         urls.reserve(code.size() + 1);
-        urls.push_back(XIAO_ZHI_AUDIO_URL_PREFIX "activation.mp3");
+        urls.push_back(XIAO_ZHI_AUDIO_URL_PREFIX "activation.mp3");  // "配网成功" 语音
         for (char c : code) {
             if (c >= '0' && c <= '9') {
-                urls.push_back(XIAO_ZHI_AUDIO_URL_PREFIX + std::string(1, c) + ".mp3");
+                urls.push_back(XIAO_ZHI_AUDIO_URL_PREFIX + std::string(1, c) + ".mp3");  // 数字发音
             }
         }
+        // 异步播放激活码语音，引导用户完成激活流程
         AudioHelper::call_function_async(
             AudioHelper::FunctionId::PlayUrls,
             BROOKESIA_DESCRIBE_TO_JSON(urls).as_array(),
@@ -271,6 +368,12 @@ void AI_Agents::init_xiaozhi()
 #endif // CONFIG_EXAMPLE_AGENTS_ENABLE_XIAOZHI
 }
 
+/**
+ * @brief 处理 Agent 通用意外事件
+ *
+ * 订阅 Agent 管理器的通用事件，当发生意外事件时进行相应处理。
+ * 目前主要处理 Agent 意外停止事件，自动延迟重启 Agent。
+ */
 void AI_Agents::process_agent_general_unexpected_events()
 {
     auto general_event_happened_slot =
@@ -327,6 +430,16 @@ void AI_Agents::process_agent_general_unexpected_events()
     }
 }
 
+/**
+ * @brief 处理 Agent 挂起状态变化
+ *
+ * 订阅 Agent 挂起状态变化事件。当 Agent 被挂起时，触发休眠动作。
+ * 挂起通常发生在系统需要进入低功耗模式时。
+ *
+ * @note 挂起与休眠的区别：
+ *       - 挂起 (Suspended): Agent 被暂停，但可能很快恢复
+ *       - 休眠 (Sleeping): Agent 进入深度休眠状态，需要唤醒词才能恢复
+ */
 void AI_Agents::process_agent_general_suspend_status_changed()
 {
     auto slot = [this](const std::string & event_name, bool is_suspended) {
@@ -335,7 +448,7 @@ void AI_Agents::process_agent_general_suspend_status_changed()
         BROOKESIA_LOGD("Params: event_name(%1%), is_suspended(%2%)", event_name, is_suspended);
 
         if (is_suspended) {
-            // Trigger sleep action
+            // 当 Agent 被挂起时，触发休眠动作进入低功耗模式
             AgentHelper::call_function_async(
                 AgentHelper::FunctionId::TriggerGeneralAction,
                 BROOKESIA_DESCRIBE_TO_STR(AgentHelper::GeneralAction::Sleep)
@@ -351,9 +464,18 @@ void AI_Agents::process_agent_general_suspend_status_changed()
     }
 }
 
+/**
+ * @brief 启动 Agent
+ *
+ * 执行 Agent 激活和启动操作：
+ * 1. 先激活目标 Agent（切换到对应的 Agent）
+ * 2. 然后触发启动动作，开始语音交互
+ *
+ * @return true 启动请求发送成功，false 启动请求发送失败
+ */
 bool AI_Agents::start_agent()
 {
-    // Ensure target agent is activated after switching
+    // 确保切换到目标 Agent 后再启动
     auto activate_handler = [this](service::FunctionResult && result) {
         if (!result.success) {
             BROOKESIA_LOGE("Failed to activate agent: %1%", result.error_message);
@@ -365,6 +487,7 @@ bool AI_Agents::start_agent()
                            );
     BROOKESIA_CHECK_FALSE_RETURN(activate_result, false, "Failed to activate agent");
 
+    // 触发启动动作
     auto start_handler = [this](service::FunctionResult && result) {
         if (!result.success) {
             BROOKESIA_LOGE("Failed to trigger general action: %1%", result.error_message);
@@ -379,6 +502,11 @@ bool AI_Agents::start_agent()
     return true;
 }
 
+/**
+ * @brief 停止 Agent
+ *
+ * 异步触发停止动作，停止语音交互
+ */
 void AI_Agents::stop_agent()
 {
     AgentHelper::call_function_async(
@@ -386,14 +514,32 @@ void AI_Agents::stop_agent()
     );
 }
 
+/**
+ * @brief 处理 Agent 通用事件
+ *
+ * 注册处理 Agent 通用事件的处理器，包括：
+ * - 意外事件处理（Agent 停止后自动重启）
+ * - 挂起状态变化处理（系统挂起时触发休眠）
+ */
 void AI_Agents::process_agent_general_events()
 {
-    // Process unexpected general events:
-    //   1. Stopped: Restart the agent after a delay
+    // 处理意外事件：Agent 意外停止后延迟自动重启
     process_agent_general_unexpected_events();
+    // 处理挂起状态变化：系统挂起时触发休眠
     process_agent_general_suspend_status_changed();
 }
 
+/**
+ * @brief 处理触发通用动作时的表情更新
+ *
+ * 订阅 Agent 通用动作触发事件，根据不同的动作更新设备显示的表情：
+ * - TimeSync: 显示眨眼表情，显示"时间同步中..."
+ * - Activate: 显示眨眼表情，显示"激活中..."
+ * - Start: 清除停止和休眠状态，显示"启动中..."
+ * - Sleep: 显示困倦表情，如果未挂起则显示空闲状态
+ * - WakeUp: 显示"唤醒中..."
+ * - Stop: 隐藏表情，显示"停止中..."
+ */
 void AI_Agents::process_emote_when_general_action_triggered()
 {
     auto slot = [this](const std::string & event_name, const std::string & general_action) {
@@ -421,6 +567,7 @@ void AI_Agents::process_emote_when_general_action_triggered()
             );
             break;
         case AgentHelper::GeneralAction::Start:
+            // 清除停止和休眠状态，标记为运行中
             is_sleeping_ = false;
             is_suspended_ = false;
             is_stopped_ = false;
@@ -431,7 +578,9 @@ void AI_Agents::process_emote_when_general_action_triggered()
             break;
         case AgentHelper::GeneralAction::Sleep: {
             is_sleeping_ = true;
+            // 显示困倦表情
             EmoteHelper::call_function_async(EmoteHelper::FunctionId::SetEmoji, "sleepy");
+            // 如果未挂起（真正进入休眠而非挂起），则显示空闲状态
             if (!is_suspended()) {
                 EmoteHelper::call_function_async(
                     EmoteHelper::FunctionId::SetEventMessage,
@@ -449,6 +598,7 @@ void AI_Agents::process_emote_when_general_action_triggered()
             break;
         case AgentHelper::GeneralAction::Stop:
             is_stopped_ = true;
+            // 停止时隐藏表情
             EmoteHelper::call_function_async(EmoteHelper::FunctionId::HideEmoji);
             EmoteHelper::call_function_async(
                 EmoteHelper::FunctionId::SetEventMessage,
@@ -467,6 +617,16 @@ void AI_Agents::process_emote_when_general_action_triggered()
     }
 }
 
+/**
+ * @brief 处理发生通用事件时的表情更新
+ *
+ * 订阅 Agent 通用事件，根据不同的事件更新设备显示的状态消息：
+ * - TimeSynced: 显示"时间同步完成"
+ * - Activated: 显示"已激活"
+ * - Started: 显示中性表情和"已启动"
+ * - Awake: 显示中性表情和"已唤醒"
+ * - Stopped: 显示空闲状态
+ */
 void AI_Agents::process_emote_when_general_event_happened()
 {
     auto slot = [this](const std::string & event_name, const std::string & general_event, bool is_unexpected) {
@@ -530,6 +690,13 @@ void AI_Agents::process_emote_when_general_event_happened()
     }
 }
 
+/**
+ * @brief 处理挂起状态变化时的表情更新
+ *
+ * 订阅 Agent 挂起状态变化事件，当系统挂起/恢复时更新显示的状态消息：
+ * - 挂起时: 显示"[Agent] Suspended"
+ * - 恢复时: 显示空闲状态
+ */
 void AI_Agents::process_emote_when_suspend_status_changed()
 {
     auto slot = [this](const std::string & event_name, bool is_suspended) {
@@ -559,6 +726,13 @@ void AI_Agents::process_emote_when_suspend_status_changed()
     }
 }
 
+/**
+ * @brief 处理说话状态变化时的表情更新
+ *
+ * 订阅 Agent 说话状态变化事件：
+ * - 开始说话时: 显示说话状态消息
+ * - 停止说话时（且不在聆听）: 隐藏事件消息
+ */
 void AI_Agents::process_emote_when_speaking_status_changed()
 {
     auto slot = [this](const std::string & event_name, bool is_speaking) {
@@ -571,18 +745,20 @@ void AI_Agents::process_emote_when_speaking_status_changed()
 
         BROOKESIA_LOGI("Speaking status changed to %1%", speaking_status);
 
+        // 如果 Agent 未激活（休眠/停止），跳过更新
         if (is_inactive()) {
             BROOKESIA_LOGD("Agent is inactive, skip");
             return;
         }
 
         if (is_speaking) {
+            // 开始说话时显示说话状态
             EmoteHelper::call_function_async(
                 EmoteHelper::FunctionId::SetEventMessage,
                 BROOKESIA_DESCRIBE_TO_STR(EmoteHelper::EventMessageType::Speak)
             );
         } else if (!is_listening()) {
-            // Only hide event message when the agent is not listening
+            // 只有当 Agent 不在聆听时才隐藏事件消息
             EmoteHelper::call_function_async(EmoteHelper::FunctionId::HideEventMessage);
         }
         is_speaking_ = is_speaking;
@@ -595,6 +771,13 @@ void AI_Agents::process_emote_when_speaking_status_changed()
     }
 }
 
+/**
+ * @brief 处理聆听状态变化时的表情更新
+ *
+ * 订阅 Agent 聆听状态变化事件：
+ * - 开始聆听时: 显示聆听状态消息
+ * - 停止聆听时（且不在说话）: 隐藏事件消息
+ */
 void AI_Agents::process_emote_when_listening_status_changed()
 {
     auto slot = [this](const std::string & event_name, bool is_listening) {
@@ -631,6 +814,11 @@ void AI_Agents::process_emote_when_listening_status_changed()
     }
 }
 
+/**
+ * @brief 处理 Agent 说话文本时的表情更新
+ *
+ * 订阅 Agent 说话文本事件，当 Agent 生成回复文本时显示在屏幕上
+ */
 void AI_Agents::process_emote_when_agent_speaking_text_got()
 {
     auto slot = [this](const std::string & event_name, const std::string & text) {
@@ -658,6 +846,11 @@ void AI_Agents::process_emote_when_agent_speaking_text_got()
     }
 }
 
+/**
+ * @brief 处理用户说话文本时的表情更新
+ *
+ * 订阅用户说话文本事件，当识别到用户说话时将文本显示在屏幕上
+ */
 void AI_Agents::process_emote_when_user_speaking_text_got()
 {
     auto slot = [this](const std::string & event_name, const std::string & text) {
@@ -685,6 +878,11 @@ void AI_Agents::process_emote_when_user_speaking_text_got()
     }
 }
 
+/**
+ * @brief 处理 Coze 事件时的表情更新
+ *
+ * 订阅 Coze 平台事件，当发生错误（如积分不足）时更新表情和显示错误信息
+ */
 void AI_Agents::process_emote_when_coze_event_happened()
 {
     if (!CozeHelper::is_available()) {
@@ -731,12 +929,20 @@ void AI_Agents::process_emote_when_coze_event_happened()
     }
 }
 
+/**
+ * @brief 处理电池状态变化时的表情更新
+ *
+ * 订阅电池状态变化事件，当电池状态改变时更新显示的电池信息：
+ * - 消息格式: "充电状态,电量百分比" (例如 "1,75" 表示充电中，电量75%)
+ * - 充电状态: 0=未充电, 1=充电中
+ */
 void AI_Agents::process_emote_when_power_battery_state_changed()
 {
     auto slot = [this](const std::string & event_name, const boost::json::object & state) {
         BROOKESIA_LOG_TRACE_GUARD();
         BROOKESIA_LOGD("Params: event_name(%1%), state(%2%)", event_name, state);
 
+        // 如果 Agent 未激活，跳过更新
         if (!is_inactive()) {
             BROOKESIA_LOGD("Agent is inactive, skip");
         }
@@ -745,16 +951,18 @@ void AI_Agents::process_emote_when_power_battery_state_changed()
         auto parse_result = BROOKESIA_DESCRIBE_FROM_JSON(state, battery_state);
         BROOKESIA_CHECK_FALSE_EXIT(parse_result, "Failed to parse power battery state");
 
+        // 构建电池消息：充电状态,电量百分比
         std::string battery_message = "";
         if ((battery_state.charge_state == hal::PowerBatteryIface::ChargeState::Unknown) ||
                 (battery_state.charge_state == hal::PowerBatteryIface::ChargeState::NotCharging)) {
-            battery_message = "0,";
+            battery_message = "0,";  // 未充电
         } else {
-            battery_message = "1,";
+            battery_message = "1,";  // 充电中
         }
         battery_message += std::to_string(battery_state.percentage.value_or(0));
         BROOKESIA_LOGD("Battery message: %1%", battery_message);
 
+        // 显示电池状态消息
         EmoteHelper::call_function_async(
             EmoteHelper::FunctionId::SetEventMessage, BROOKESIA_DESCRIBE_TO_STR(EmoteHelper::EventMessageType::Battery),
             battery_message
@@ -768,6 +976,13 @@ void AI_Agents::process_emote_when_power_battery_state_changed()
     }
 }
 
+/**
+ * @brief 处理接收到的表情动画
+ *
+ * 订阅 Agent 发送的表情动画事件，在设备上播放对应的表情动画：
+ * - 如果 Agent 未激活（休眠/挂起/停止），则忽略
+ * - "cool" 表情映射为 "winking"（因为 emote.json 中没有 cool 表情）
+ */
 void AI_Agents::process_emote_when_emote_got()
 {
     auto slot = [this](const std::string & event_name, std::string emote) {
@@ -777,16 +992,18 @@ void AI_Agents::process_emote_when_emote_got()
 
         BROOKESIA_LOGI("Got emote: %1%", emote);
 
+        // 如果 Agent 未激活，跳过表情动画
         if (is_inactive()) {
             BROOKESIA_LOGD("Agent is sleeping or suspended or stopped, skip");
             return;
         }
 
-        // There is no "cool" emote in the emote.json file, so we need to replace it with "winking"
+        // "cool" 表情映射为 "winking"（因为 emote.json 中没有 cool 表情）
         if (emote == "cool") {
             emote = "winking";
         }
 
+        // 播放表情动画
         EmoteHelper::call_function_async(
             EmoteHelper::FunctionId::InsertAnimation, emote, emote_animation_duration_ms_
         );
@@ -799,6 +1016,19 @@ void AI_Agents::process_emote_when_emote_got()
     }
 }
 
+/**
+ * @brief 处理表情动画事件
+ *
+ * 注册所有表情相关的处理器，包括：
+ * - 通用动作触发时的表情更新
+ * - 通用事件发生时的表情更新
+ * - 挂起状态变化时的表情更新
+ * - 说话/聆听状态变化时的表情更新
+ * - Agent/用户说话文本显示
+ * - 表情动画接收处理
+ * - 电池状态变化处理
+ * - Coze 事件处理
+ */
 void AI_Agents::process_emote()
 {
     if (!EmoteHelper::is_available()) {
@@ -806,18 +1036,37 @@ void AI_Agents::process_emote()
         return;
     }
 
-    process_emote_when_general_action_triggered();
-    process_emote_when_general_event_happened();
-    process_emote_when_suspend_status_changed();
-    process_emote_when_speaking_status_changed();
-    process_emote_when_listening_status_changed();
-    process_emote_when_agent_speaking_text_got();
-    process_emote_when_user_speaking_text_got();
-    process_emote_when_emote_got();
-    process_emote_when_power_battery_state_changed();
-    process_emote_when_coze_event_happened();
+    // 注册各种表情更新事件处理器
+    process_emote_when_general_action_triggered();      // 通用动作触发
+    process_emote_when_general_event_happened();       // 通用事件发生
+    process_emote_when_suspend_status_changed();        // 挂起状态变化
+    process_emote_when_speaking_status_changed();       // 说话状态变化
+    process_emote_when_listening_status_changed();      // 聆听状态变化
+    process_emote_when_agent_speaking_text_got();      // Agent 说话文本
+    process_emote_when_user_speaking_text_got();       // 用户说话文本
+    process_emote_when_emote_got();                    // 表情动画接收
+    process_emote_when_power_battery_state_changed();  // 电池状态变化
+    process_emote_when_coze_event_happened();         // Coze 事件
 }
 
+/**
+ * @brief 处理 WiFi 事件
+ *
+ * 订阅 WiFi 事件，根据不同的事件更新显示的状态消息：
+ *
+ * 通用动作触发事件:
+ * - Start: 显示"[WiFi] Starting..."
+ * - Connect: 显示"[WiFi] Connecting to <SSID> ..."
+ * - Disconnect: 显示"[WiFi] Disconnecting..."
+ * - Stop: 显示"[WiFi] Stopping..."
+ *
+ * 通用事件:
+ * - Connected: WiFi 连接成功，显示消息并自动启动 Agent
+ * - Disconnected: WiFi 断开，显示消息并停止 Agent
+ *
+ * SoftAP 事件:
+ * - Started: SoftAP 模式启动，显示 SSID/密码并显示二维码供用户扫描连接
+ */
 void AI_Agents::process_wifi_events()
 {
     auto general_action_triggered_slot =
@@ -998,6 +1247,15 @@ void AI_Agents::process_wifi_events()
     service_connections_.push_back(std::move(soft_ap_event_happened_connection));
 }
 
+/**
+ * @brief 获取 Coze Agent 配置信息
+ *
+ * 从 sdkconfig 中读取 Coze 平台的配置参数，包括：
+ * - App ID 和公钥
+ * - 机器人列表（名称、ID、语音ID、描述）
+ *
+ * @return Coze 配置信息的 JSON 对象
+ */
 boost::json::object AI_Agents::get_agent_coze_info()
 {
 #if CONFIG_EXAMPLE_AGENTS_ENABLE_COZE
@@ -1038,6 +1296,16 @@ boost::json::object AI_Agents::get_agent_coze_info()
 #endif // CONFIG_EXAMPLE_AGENTS_ENABLE_COZE
 }
 
+/**
+ * @brief 获取 OpenAI Agent 配置信息
+ *
+ * 从 sdkconfig 中读取 OpenAI 平台的配置参数，包括：
+ * - 模型名称
+ * - API 密钥
+ * - 语音配置
+ *
+ * @return OpenAI 配置信息的 JSON 对象
+ */
 boost::json::object AI_Agents::get_agent_openai_info()
 {
 #if CONFIG_EXAMPLE_AGENTS_ENABLE_OPENAI
