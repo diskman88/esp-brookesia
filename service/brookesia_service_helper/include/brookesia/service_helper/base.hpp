@@ -24,7 +24,16 @@
 
 namespace esp_brookesia::service::helper {
 
-// Forward declaration helper to allow CRTP pattern
+/**
+ * @brief CRTP 模式的前置声明辅助概念
+ * 
+ * 定义了派生类必须满足的约束条件：
+ * - 必须定义 FunctionId 枚举类型
+ * - 必须定义 EventId 枚举类型
+ * - 必须提供 get_name() 静态方法（返回服务名称）
+ * - 必须提供 get_function_schemas() 静态方法（返回函数 Schema 列表）
+ * - 必须提供 get_event_schemas() 静态方法（返回事件 Schema 列表）
+ */
 template <typename T>
 concept DerivedMeta = requires {
     typename T::FunctionId;
@@ -36,22 +45,36 @@ concept DerivedMeta = requires {
     T::get_event_schemas();
 };
 
-// Tag type for specifying timeout at the end of parameter list
+/**
+ * @brief 超时标记类型，用于在参数列表末尾指定超时时间
+ * 
+ * 使用方式：`Timeout(500)` 表示 500 毫秒超时
+ */
 struct Timeout {
     uint32_t value;
     constexpr explicit Timeout(uint32_t v) : value(v) {}
 };
 
-// Concept to check if a type is Timeout
+/**
+ * @brief 类型概念：检查类型是否为 Timeout
+ */
 template<typename T>
 concept IsTimeout = std::is_same_v<std::decay_t<T>, Timeout>;
 
-// Concept to check if a type can be used as FunctionResultHandler (e.g. std::function or lambda)
+/**
+ * @brief 类型概念：检查类型是否可作为函数结果处理器
+ * 
+ * 支持 std::function 或 lambda 表达式
+ */
 template<typename T>
 concept IsFunctionResultHandler =
     std::is_constructible_v<ServiceBase::FunctionResultHandler, std::decay_t<T>>;
 
-// Helper to create a fixed string
+/**
+ * @brief 固定字符串辅助结构
+ * 
+ * 在编译期创建固定大小的字符串数组，避免运行时内存分配
+ */
 template <size_t N>
 struct FixedString {
     char data[N];
@@ -63,23 +86,36 @@ struct FixedString {
 };
 
 /**
- * @brief Base class for all service helpers (CRTP)
+ * @brief 所有服务助手的基类（使用 CRTP 模式）
  *
- * @tparam Derived The derived class (must be a subclass of Base)
+ * @tparam Derived 派生类类型（必须是 Base 的子类）
  *
- * Note: Concept check is removed from template parameter to allow CRTP pattern
- * where Derived is incomplete. Type and method checks are performed when methods
- * are actually used via static_assert or compiler errors.
+ * @note CRTP (Curiously Recurring Template Pattern) 模式允许在编译期实现静态多态，
+ *       避免虚函数开销，同时提供类型安全的接口。
+ * @note 概念检查从模板参数中移除，以允许 Derived 类型不完整时的 CRTP 模式。
+ *       类型和方法检查通过 static_assert 或编译器错误在实际使用时执行。
  */
 template <typename Derived>
 class Base {
 public:
+    /**
+     * @brief 获取服务名称
+     * 
+     * @return std::string_view 服务名称
+     */
     static std::string_view get_name()
     {
         static_assert(DerivedMeta<Derived>, "Derived must satisfy DerivedMeta concept");
         return Derived::get_name();
     }
 
+    /**
+     * @brief 根据函数 ID 获取函数 Schema
+     * 
+     * @tparam FunctionIdType 函数 ID 类型（必须是 Derived::FunctionId）
+     * @param function_id 函数 ID
+     * @return const FunctionSchema* 函数 Schema 指针，未找到返回 nullptr
+     */
     template <typename FunctionIdType>
     static const FunctionSchema *get_function_schema(FunctionIdType function_id)
     {
@@ -100,6 +136,13 @@ public:
         return nullptr;
     }
 
+    /**
+     * @brief 根据事件 ID 获取事件 Schema
+     * 
+     * @tparam EventIdType 事件 ID 类型（必须是 Derived::EventId）
+     * @param event_id 事件 ID
+     * @return const EventSchema* 事件 Schema 指针，未找到返回 nullptr
+     */
     template <typename EventIdType>
     static const EventSchema *get_event_schema(EventIdType event_id)
     {
@@ -126,12 +169,22 @@ public:
         return nullptr;
     }
 
+    /**
+     * @brief 检查服务是否可用（已注册到 ServiceManager）
+     * 
+     * @return true 服务已注册，false 服务未注册
+     */
     static bool is_available()
     {
         static_assert(DerivedMeta<Derived>, "Derived must satisfy DerivedMeta concept");
         return (ServiceManager::get_instance().get_service(Derived::get_name().data()) != nullptr);
     }
 
+    /**
+     * @brief 检查服务是否正在运行
+     * 
+     * @return true 服务已启动且运行中，false 服务未启动或未注册
+     */
     static bool is_running()
     {
         static_assert(DerivedMeta<Derived>, "Derived must satisfy DerivedMeta concept");
@@ -139,13 +192,17 @@ public:
     }
 
 private:
+    /**
+     * @brief 服务和函数 Schema 的配对类型
+     */
     using ServiceAndSchema = std::pair<std::shared_ptr<ServiceBase>, const FunctionSchema *>;
 
     /**
-     * @brief Helper function to validate and get service and function schema
+     * @brief 验证并获取服务和函数 Schema
      *
-     * @param[in] function_id Function ID to get schema for
-     * @return std::expected containing pair of (service, function_schema) or error message
+     * @tparam FunctionIdType 函数 ID 类型
+     * @param[in] function_id 函数 ID
+     * @return std::expected 包含 (service, function_schema) 配对或错误信息
      */
     template <typename FunctionIdType>
     static std::expected<ServiceAndSchema, std::string> get_service_and_schema(
@@ -169,46 +226,62 @@ private:
         return ServiceAndSchema{service, function_schema};
     }
 
-    // Concept to check if a type is string-like (for event_name parameter)
+    /**
+     * @brief 类型特征：检查类型是否为字符串类型（用于 event_name 参数）
+     */
     template<typename T>
     static constexpr bool is_string_type_v =
         std::is_same_v<std::decay_t<T>, std::string> ||
         std::is_same_v<std::decay_t<T>, std::string_view> ||
         std::is_convertible_v<T, std::string>;
 
-    // Helper to extract first parameter type from callable
+    /**
+     * @brief 从可调用对象中提取第一个参数类型
+     */
     template<typename T>
     struct first_param_type;
 
-    // Function pointer specialization
+    /**
+     * @brief 函数指针特化
+     */
     template<typename Ret, typename First, typename... Args>
     struct first_param_type<Ret(*)(First, Args...)> {
         using type = First;
     };
 
-    // Const member function specialization
+    /**
+     * @brief const 成员函数特化
+     */
     template<typename Ret, typename Class, typename First, typename... Args>
     struct first_param_type<Ret(Class::*)(First, Args...) const> {
         using type = First;
     };
 
-    // Non-const member function specialization
+    /**
+     * @brief 非 const 成员函数特化
+     */
     template<typename Ret, typename Class, typename First, typename... Args>
     struct first_param_type<Ret(Class::*)(First, Args...)> {
         using type = First;
     };
 
-    // Helper to check if Callable's first parameter is event_name (string type)
+    /**
+     * @brief 检查可调用对象的第一个参数是否为 event_name（字符串类型）
+     */
     template<typename Callable, typename = void>
     struct has_event_name_first_param_impl : std::false_type {};
 
-    // Specialization for types where we can get operator() or function type
+    /**
+     * @brief 支持 operator() 或函数类型的特化
+     */
     template<typename Callable>
     struct has_event_name_first_param_impl<Callable,
            std::void_t<typename first_param_type<decltype(&std::decay_t<Callable>::operator())>::type>>
        : std::bool_constant<is_string_type_v<typename first_param_type<decltype(&std::decay_t<Callable>::operator())>::type>> {};
 
-    // Specialization for function pointers
+    /**
+     * @brief 函数指针特化
+     */
     template<typename Ret, typename First, typename... Args>
     struct has_event_name_first_param_impl<Ret(*)(First, Args...), void>
 : std::bool_constant<is_string_type_v<First>> {};
@@ -216,39 +289,53 @@ private:
     template<typename Callable>
     static constexpr bool has_event_name_first_param_v = has_event_name_first_param_impl<std::decay_t<Callable>>::value;
 
-    // Helper to extract second parameter type from callable
+    /**
+     * @brief 从可调用对象中提取第二个参数类型
+     */
     template<typename T>
     struct second_param_type;
 
-    // Function pointer specialization (with at least 2 parameters)
+    /**
+     * @brief 函数指针特化（至少 2 个参数）
+     */
     template<typename Ret, typename First, typename Second, typename... Args>
     struct second_param_type<Ret(*)(First, Second, Args...)> {
         using type = Second;
     };
 
-    // Const member function specialization (with at least 2 parameters)
+    /**
+     * @brief const 成员函数特化（至少 2 个参数）
+     */
     template<typename Ret, typename Class, typename First, typename Second, typename... Args>
     struct second_param_type<Ret(Class::*)(First, Second, Args...) const> {
         using type = Second;
     };
 
-    // Non-const member function specialization (with at least 2 parameters)
+    /**
+     * @brief 非 const 成员函数特化（至少 2 个参数）
+     */
     template<typename Ret, typename Class, typename First, typename Second, typename... Args>
     struct second_param_type<Ret(Class::*)(First, Second, Args...)> {
         using type = Second;
     };
 
-    // Helper to check if Callable's second parameter is EventItemMap
+    /**
+     * @brief 检查可调用对象的第二个参数是否为 EventItemMap
+     */
     template<typename Callable, typename = void>
     struct has_event_items_second_param_impl : std::false_type {};
 
-    // Specialization for types where we can get operator() or function type with at least 2 parameters
+    /**
+     * @brief 支持 operator() 或函数类型（至少 2 个参数）的特化
+     */
     template<typename Callable>
     struct has_event_items_second_param_impl<Callable,
            std::void_t<typename second_param_type<decltype(&std::decay_t<Callable>::operator())>::type>>
        : std::bool_constant<std::is_same_v<std::decay_t<typename second_param_type<decltype(&std::decay_t<Callable>::operator())>::type>, EventItemMap>> {};
 
-    // Specialization for function pointers with at least 2 parameters
+    /**
+     * @brief 函数指针特化（至少 2 个参数）
+     */
     template<typename Ret, typename First, typename Second, typename... Args>
     struct has_event_items_second_param_impl<Ret(*)(First, Second, Args...), void>
 : std::bool_constant<std::is_same_v<std::decay_t<Second>, EventItemMap>> {};
@@ -256,42 +343,56 @@ private:
     template<typename Callable>
     static constexpr bool has_event_items_second_param_v = has_event_items_second_param_impl<std::decay_t<Callable>>::value;
 
-    // Helper to get parameter count from callable
+    /**
+     * @brief 获取可调用对象的参数数量
+     */
     template<typename T>
     struct param_count;
 
-    // Function pointer specialization
+    /**
+     * @brief 函数指针特化
+     */
     template<typename Ret, typename... Args>
     struct param_count<Ret(*)(Args...)> {
         static constexpr size_t value = sizeof...(Args);
     };
 
-    // Const member function specialization
+    /**
+     * @brief const 成员函数特化
+     */
     template<typename Ret, typename Class, typename... Args>
     struct param_count<Ret(Class::*)(Args...) const> {
         static constexpr size_t value = sizeof...(Args);
     };
 
-    // Non-const member function specialization
+    /**
+     * @brief 非 const 成员函数特化
+     */
     template<typename Ret, typename Class, typename... Args>
     struct param_count<Ret(Class::*)(Args...)> {
         static constexpr size_t value = sizeof...(Args);
     };
 
-    // Helper to get parameter count from callable (lambda, functor, function)
+    /**
+     * @brief 获取可调用对象的参数数量（lambda、functor、function）
+     */
     template<typename Callable, typename = void>
     struct callable_param_count_impl {
         static constexpr size_t value = 0;
     };
 
-    // Specialization for types with operator()
+    /**
+     * @brief 支持 operator() 的类型特化
+     */
     template<typename Callable>
     struct callable_param_count_impl<Callable,
            std::void_t<decltype(&std::decay_t<Callable>::operator())>> {
                static constexpr size_t value = param_count<decltype(&std::decay_t<Callable>::operator())>::value;
            };
 
-    // Specialization for function pointers
+    /**
+     * @brief 函数指针特化
+     */
     template<typename Ret, typename... Args>
     struct callable_param_count_impl<Ret(*)(Args...), void> {
         static constexpr size_t value = sizeof...(Args);
@@ -300,7 +401,12 @@ private:
     template<typename Callable>
     static constexpr size_t callable_param_count_v = callable_param_count_impl<std::decay_t<Callable>>::value;
 
-    // Helper to get EventItemType from C++ type
+    /**
+     * @brief 从 C++ 类型获取对应的 EventItemType
+     * 
+     * @tparam T C++ 类型
+     * @return EventItemType 对应的事件项类型
+     */
     template<typename T>
     static constexpr EventItemType get_event_item_type_for_cpp_type()
     {
@@ -320,21 +426,27 @@ private:
         } else if constexpr (std::is_same_v<DecayedT, RawBuffer>) {
             return EventItemType::RawBuffer;
         } else if constexpr (std::is_same_v<DecayedT, EventItem>) {
-            // EventItem can match any type, so we'll handle this specially
-            return EventItemType::String;  // Placeholder, will be checked separately
+            // EventItem 可以匹配任何类型，特殊处理
+            return EventItemType::String;  // 占位符，将单独检查
         } else {
-            // Unknown type - will fail at runtime
+            // 未知类型 - 运行时会失败
             return EventItemType::String;
         }
     }
 
-    // Helper to check if a C++ type can be converted from EventItemType
+    /**
+     * @brief 检查 C++ 类型是否可以从 EventItemType 转换
+     * 
+     * @tparam T C++ 类型
+     * @param schema_type 事件项类型
+     * @return true 类型兼容，false 类型不兼容
+     */
     template<typename T>
     static bool is_compatible_with_event_item_type(EventItemType schema_type)
     {
         using DecayedT = std::decay_t<T>;
 
-        // EventItem can accept any type
+        // EventItem 可以接受任何类型
         if constexpr (std::is_same_v<DecayedT, EventItem>) {
             return true;
         }
@@ -360,7 +472,14 @@ private:
         }
     }
 
-    // Helper to validate callable parameters against event schema
+    /**
+     * @brief 验证可调用对象参数是否与事件 Schema 匹配
+     * 
+     * @tparam Args 参数类型列表
+     * @param schema 事件 Schema
+     * @param error_msg 错误信息输出
+     * @return true 参数验证通过，false 参数验证失败
+     */
     template<typename... Args>
     static bool validate_params_against_schema(const EventSchema *schema, std::string &error_msg)
     {
@@ -380,11 +499,11 @@ private:
             return false;
         }
 
-        // Check each parameter type
+        // 检查每个参数类型
         bool all_compatible = true;
         size_t param_index = 0;
 
-        // Fold expression to check each parameter type
+        // 使用折叠表达式检查每个参数类型
         ([&]<typename T>() {
             if (param_index < schema_items_count) {
                 const auto &item_schema = schema->items[param_index];
@@ -402,25 +521,40 @@ private:
         return all_compatible;
     }
 
-    // Helper to extract EventItem value with type conversion
+    /**
+     * @brief 提取 EventItem 值并进行类型转换
+     * 
+     * @tparam T 目标类型
+     * @param item 事件项
+     * @return T 转换后的目标类型值
+     * @throw std::runtime_error 类型不匹配时抛出异常
+     */
     template<typename T>
     static T extract_event_item(const EventItem &item)
     {
         using DecayedT = std::decay_t<T>;
 
         if constexpr (std::is_same_v<DecayedT, EventItem>) {
-            // Direct EventItem access
+            // 直接返回 EventItem
             return item;
         } else if (auto *val = std::get_if<DecayedT>(&item)) {
-            // Direct type match
+            // 类型直接匹配
             return *val;
         } else {
-            // Type mismatch - throw exception with helpful message
+            // 类型不匹配 - 抛出异常
             throw std::runtime_error("Event item type mismatch");
         }
     }
 
-    // Helper to extract parameters from EventItemMap by schema order
+    /**
+     * @brief 从 EventItemMap 中按 Schema 顺序提取参数（内部实现）
+     * 
+     * @tparam Args 参数类型列表
+     * @tparam Is 索引序列
+     * @param schema 事件 Schema
+     * @param items 事件项映射
+     * @return std::tuple<std::decay_t<Args>...> 参数元组
+     */
     template<typename... Args, std::size_t... Is>
     static std::tuple<std::decay_t<Args>...> extract_parameters_impl(
         const EventSchema *schema,
@@ -437,6 +571,14 @@ private:
                );
     }
 
+    /**
+     * @brief 从 EventItemMap 中按 Schema 顺序提取参数
+     * 
+     * @tparam Args 参数类型列表
+     * @param schema 事件 Schema
+     * @param items 事件项映射
+     * @return std::tuple<std::decay_t<Args>...> 参数元组
+     */
     template<typename... Args>
     static std::tuple<std::decay_t<Args>...> extract_parameters(
         const EventSchema *schema,
@@ -446,8 +588,18 @@ private:
         return extract_parameters_impl<Args...>(schema, items, std::index_sequence_for<Args...> {});
     }
 
-    // Helper to extract parameters with event_name as first parameter
-    // FirstArg should be string type (event_name), RestArgs are from schema
+    /**
+     * @brief 提取参数，将 event_name 作为第一个参数
+     * 
+     * FirstArg 应为字符串类型（event_name），RestArgs 来自 Schema
+     * 
+     * @tparam FirstArg 第一个参数类型（event_name）
+     * @tparam RestArgs 剩余参数类型
+     * @param event_name 事件名称
+     * @param schema 事件 Schema
+     * @param items 事件项映射
+     * @return 包含 event_name 和其余参数的元组
+     */
     template<typename FirstArg, typename... RestArgs>
     static auto extract_parameters_with_event_name(
         const std::string &event_name,
@@ -455,27 +607,46 @@ private:
         const EventItemMap &items
     )
     {
-        // First parameter is always event_name
+        // 第一个参数始终是 event_name
         if constexpr (sizeof...(RestArgs) == 0) {
-            // Only event_name parameter
+            // 只有 event_name 参数
             return std::make_tuple(event_name);
         } else {
-            // event_name + rest from items
+            // event_name + 从 items 提取的其他参数
             auto rest_params = extract_parameters<RestArgs...>(schema, items);
             return std::tuple_cat(std::make_tuple(event_name), rest_params);
         }
     }
 
-    // Helper to skip first type in parameter pack
+    /**
+     * @brief 跳过参数包中的第一个类型进行验证
+     * 
+     * @tparam First 第一个类型（跳过）
+     * @tparam Rest 剩余类型
+     * @param schema 事件 Schema
+     * @param error_msg 错误信息输出
+     * @return true 参数验证通过，false 参数验证失败
+     */
     template<typename First, typename... Rest>
     static bool validate_params_skip_first(const EventSchema *schema, std::string &error_msg)
     {
         return validate_params_against_schema<Rest...>(schema, error_msg);
     }
 
-    // Implementation for function pointers
-    // First parameter (Args[0]) is always event_name (string type)
-    // Rest parameters (Args[1]...) are from event schema
+    /**
+     * @brief 函数指针版本的事件订阅实现
+     * 
+     * 第一个参数 (Args[0]) 始终是 event_name（字符串类型）
+     * 其余参数 (Args[1]...) 来自事件 Schema
+     * 
+     * @tparam EventIdType 事件 ID 类型
+     * @tparam ReturnType 返回类型
+     * @tparam Args 参数类型列表
+     * @param event_id 事件 ID
+     * @param schema 事件 Schema
+     * @param callback 回调函数指针
+     * @return EventRegistry::SignalConnection 信号连接对象
+     */
     template <typename EventIdType, typename ReturnType, typename... Args>
     static EventRegistry::SignalConnection subscribe_event_impl(
         EventIdType event_id, const EventSchema *schema, ReturnType(*callback)(Args...)
@@ -485,7 +656,7 @@ private:
         static_assert((ConvertibleToEventItem<Args> &&...),
                       "All callback parameter types must be convertible to/from EventItem");
 
-        // Validate parameter types (skip first parameter which is event_name)
+        // 验证参数类型（跳过第一个参数 event_name）
         std::string error_msg;
         if (!validate_params_skip_first<Args...>(schema, error_msg)) {
             error_msg = (boost::format("Event [%1%] parameter type validation failed: %2%") %
@@ -496,12 +667,11 @@ private:
 
         auto adapter = [schema, callback](const std::string & event_name, const EventItemMap & items) {
             try {
-                // First parameter is always event_name, rest are from items
+                // 第一个参数始终是 event_name，其余来自 items
                 auto params = extract_parameters_with_event_name<Args...>(event_name, schema, items);
                 std::apply(callback, params);
             } catch (const std::exception &e) {
-                // Handle parameter extraction errors
-                // Could log error or silently ignore
+                // 处理参数提取错误
                 auto error_msg = (boost::format("Event [%1%] exception: %2%") % event_name % e.what()).str();
                 printf("%s\n", error_msg.c_str());
             }
@@ -514,7 +684,16 @@ private:
         return service->subscribe_event(BROOKESIA_DESCRIBE_ENUM_TO_STR(event_id), adapter);
     }
 
-    // Implementation for lambdas and functors
+    /**
+     * @brief Lambda 和 functor 版本的事件订阅实现
+     * 
+     * @tparam EventIdType 事件 ID 类型
+     * @tparam Callable 可调用对象类型
+     * @param event_id 事件 ID
+     * @param schema 事件 Schema
+     * @param callback 回调函数
+     * @return EventRegistry::SignalConnection 信号连接对象
+     */
     template <typename EventIdType, typename Callable>
     static EventRegistry::SignalConnection subscribe_event_impl(
         EventIdType event_id, const EventSchema *schema, Callable &&callback
@@ -522,19 +701,33 @@ private:
     {
         using CallableType = std::decay_t<Callable>;
 
-        // Check if it's a lambda or functor with operator()
+        // 检查是否是 lambda 或具有 operator() 的 functor
         if constexpr (requires { &CallableType::operator(); }) {
             return subscribe_event_lambda_impl(event_id, schema, std::forward<Callable>(callback),
                                                &CallableType::operator());
         } else {
-            // Fallback: assume it's a function pointer or std::function
+            // 回退：假设是函数指针或 std::function
             return subscribe_event_impl(event_id, schema, +callback);
         }
     }
 
-    // Helper for lambdas with const operator()
-    // First parameter (Args[0]) is always event_name (string type)
-    // Rest parameters (Args[1]...) are from event schema
+    /**
+     * @brief const lambda 的事件订阅辅助方法
+     * 
+     * 第一个参数 (Args[0]) 始终是 event_name（字符串类型）
+     * 其余参数 (Args[1]...) 来自事件 Schema
+     * 
+     * @tparam EventIdType 事件 ID 类型
+     * @tparam Callable 可调用对象类型
+     * @tparam ReturnType 返回类型
+     * @tparam Class 类类型
+     * @tparam Args 参数类型列表
+     * @param event_id 事件 ID
+     * @param schema 事件 Schema
+     * @param callback 回调函数
+     * @param op operator() 指针
+     * @return EventRegistry::SignalConnection 信号连接对象
+     */
     template <typename EventIdType, typename Callable, typename ReturnType, typename Class, typename... Args>
     static EventRegistry::SignalConnection subscribe_event_lambda_impl(
         EventIdType event_id, const EventSchema *schema, Callable &&callback,
@@ -545,7 +738,7 @@ private:
         static_assert((ConvertibleToEventItem<Args> &&...),
                       "All callback parameter types must be convertible to/from EventItem");
 
-        // Validate parameter types (skip first parameter which is event_name)
+        // 验证参数类型（跳过第一个参数 event_name）
         std::string error_msg;
         if (!validate_params_skip_first<Args...>(schema, error_msg)) {
             error_msg = (boost::format("Event [%1%] parameter type validation failed: %2%") %
@@ -558,12 +751,12 @@ private:
         const std::string & event_name, const EventItemMap & items) mutable {
             try
             {
-                // First parameter is always event_name, rest are from items
+                // 第一个参数始终是 event_name，其余来自 items
                 auto params = extract_parameters_with_event_name<Args...>(event_name, schema, items);
                 std::apply(cb, params);
             } catch (const std::exception &e)
             {
-                // Handle parameter extraction errors
+                // 处理参数提取错误
                 auto error_msg = (boost::format("Event [%1%] exception: %2%") % event_name % e.what()).str();
                 printf("%s\n", error_msg.c_str());
             }
@@ -576,9 +769,23 @@ private:
         return service->subscribe_event(BROOKESIA_DESCRIBE_ENUM_TO_STR(event_id), adapter);
     }
 
-    // Helper for non-const lambdas
-    // First parameter (Args[0]) is always event_name (string type)
-    // Rest parameters (Args[1]...) are from event schema
+    /**
+     * @brief 非 const lambda 的事件订阅辅助方法
+     * 
+     * 第一个参数 (Args[0]) 始终是 event_name（字符串类型）
+     * 其余参数 (Args[1]...) 来自事件 Schema
+     * 
+     * @tparam EventIdType 事件 ID 类型
+     * @tparam Callable 可调用对象类型
+     * @tparam ReturnType 返回类型
+     * @tparam Class 类类型
+     * @tparam Args 参数类型列表
+     * @param event_id 事件 ID
+     * @param schema 事件 Schema
+     * @param callback 回调函数
+     * @param op operator() 指针
+     * @return EventRegistry::SignalConnection 信号连接对象
+     */
     template <typename EventIdType, typename Callable, typename ReturnType, typename Class, typename... Args>
     static EventRegistry::SignalConnection subscribe_event_lambda_impl(
         EventIdType event_id, const EventSchema *schema, Callable &&callback,
@@ -589,7 +796,7 @@ private:
         static_assert((ConvertibleToEventItem<Args> &&...),
                       "All callback parameter types must be convertible to/from EventItem");
 
-        // Validate parameter types (skip first parameter which is event_name)
+        // 验证参数类型（跳过第一个参数 event_name）
         std::string error_msg;
         if (!validate_params_skip_first<Args...>(schema, error_msg)) {
             error_msg = (boost::format("Event [%1%] parameter type validation failed: %2%") %
@@ -602,12 +809,12 @@ private:
         const std::string & event_name, const EventItemMap & items) mutable {
             try
             {
-                // First parameter is always event_name, rest are from items
+                // 第一个参数始终是 event_name，其余来自 items
                 auto params = extract_parameters_with_event_name<Args...>(event_name, schema, items);
                 std::apply(cb, params);
             } catch (const std::exception &e)
             {
-                // Handle parameter extraction errors
+                // 处理参数提取错误
                 auto error_msg = (boost::format("Event [%1%] exception: %2%") % event_name % e.what()).str();
                 printf("%s\n", error_msg.c_str());
             }
@@ -622,10 +829,11 @@ private:
 
 public:
     /**
-     * @brief Helper function to process function result and convert to expected return type
+     * @brief 处理函数结果并转换为期望的返回类型
      *
-     * @param[in] result Function result from service call
-     * @return std::expected containing ReturnType or error message
+     * @tparam ReturnType 期望的返回类型
+     * @param[in] result 服务调用的函数结果
+     * @return std::expected 包含 ReturnType 或错误信息
      */
     template <typename ReturnType>
     static std::expected<ReturnType, std::string> process_function_result(const FunctionResult &result)
@@ -648,27 +856,27 @@ public:
     }
 
     /**
-     * @brief Call a function synchronously with variadic arguments (timeout at end)
+     * @brief 同步调用函数，支持可变参数（超时时间放在末尾）
      *
-     * @tparam ReturnType Expected return type (default: void)
-     * @tparam FunctionIdType Type of the function identifier (enum)
-     * @tparam Args Types of function arguments (must be convertible to FunctionValue)
-     * @param function_id Function identifier
-     * @param args Function arguments in order, last argument can be Timeout(ms)
-     * @return std::expected<ReturnType, std::string> Function result or error
+     * @tparam ReturnType 期望的返回类型（默认为 void）
+     * @tparam FunctionIdType 函数标识符类型（枚举）
+     * @tparam Args 函数参数类型（必须可转换为 FunctionValue）
+     * @param function_id 函数标识符
+     * @param args 函数参数列表，最后一个参数可以是 Timeout(ms)
+     * @return std::expected<ReturnType, std::string> 函数结果或错误
      *
-     * @note Arguments are packed into std::vector<FunctionValue> in the order provided
-     * @note Last argument can be Timeout(milliseconds) to specify custom timeout
-     * @note All non-Timeout arguments must satisfy `ConvertibleToFunctionValue` concept
+     * @note 参数按顺序打包到 std::vector<FunctionValue> 中
+     * @note 最后一个参数可以是 Timeout(毫秒) 来指定自定义超时时间
+     * @note 所有非 Timeout 参数必须满足 `ConvertibleToFunctionValue` 概念
      *
      * @code{.cpp}
-     * // No arguments with default timeout
+     * // 无参数，使用默认超时
      * auto result = call_function_sync<int>(FunctionId::GetValue);
      *
-     * // With arguments and default timeout
+     * // 带参数，使用默认超时
      * auto result = call_function_sync<int>(FunctionId::Add, 1.0, 2.0);
      *
-     * // With custom timeout at the end
+     * // 带自定义超时时间（放在末尾）
      * auto result = call_function_sync<int>(FunctionId::Add, 1.0, 2.0, Timeout(500));
      * @endcode
      */
@@ -678,7 +886,7 @@ public:
     )
     {
         if constexpr (sizeof...(Args) == 0) {
-            // No arguments, use default timeout with empty parameter list
+            // 无参数，使用默认超时和空参数列表
             auto service_and_schema = get_service_and_schema(function_id);
             if (!service_and_schema) {
                 return std::unexpected(service_and_schema.error());
@@ -688,12 +896,11 @@ public:
             auto result = service->call_function_sync(function_schema->name, FunctionParameterMap{});
             return process_function_result<ReturnType>(result);
         } else {
-            // Check if last argument is Timeout
+            // 检查最后一个参数是否为 Timeout
             constexpr bool has_timeout = IsTimeout < std::tuple_element_t < sizeof...(Args) - 1, std::tuple<Args... >>>;
 
             if constexpr (has_timeout) {
-                // Extract timeout from last argument and forward the rest
-                // Note: explicit return type needed because std::unexpected and std::expected are different types
+                // 从最后一个参数提取超时时间，转发其余参数
                 return [&]<std::size_t... Is>(std::index_sequence<Is...>) -> std::expected<ReturnType, std::string> {
                     auto args_tuple = std::forward_as_tuple(std::forward<Args>(args)...);
                     uint32_t timeout_ms = std::get < sizeof...(Args) - 1 > (args_tuple).value;
@@ -705,7 +912,7 @@ public:
                     }
                     auto &[service, function_schema] = *service_and_schema;
 
-                    // Pack arguments into std::vector<FunctionValue> (excluding last Timeout)
+                    // 将参数打包到 std::vector<FunctionValue>（排除最后一个 Timeout）
                     std::vector<FunctionValue> parameters_values;
                     parameters_values.reserve(sizeof...(Is));
                     (parameters_values.emplace_back(std::get<Is>(std::move(args_tuple))), ...);
@@ -714,7 +921,7 @@ public:
                     return process_function_result<ReturnType>(result);
                 }(std::make_index_sequence < sizeof...(Args) - 1 > {});
             } else {
-                // No timeout specified, use default
+                // 未指定超时，使用默认超时
                 static_assert(
                     (ConvertibleToFunctionValue<Args> &&...), "All arguments must be convertible to FunctionValue"
                 );
@@ -725,7 +932,7 @@ public:
                 }
                 auto &[service, function_schema] = *service_and_schema;
 
-                // Pack arguments into std::vector<FunctionValue>
+                // 将参数打包到 std::vector<FunctionValue>
                 std::vector<FunctionValue> parameters_values;
                 parameters_values.reserve(sizeof...(Args));
                 (parameters_values.emplace_back(std::forward<Args>(args)), ...);
@@ -737,29 +944,28 @@ public:
     }
 
     /**
-     * @brief Call a function asynchronously with variadic arguments
+     * @brief 异步调用函数，支持可变参数
      *
-     * @tparam FunctionIdType Type of the function identifier (enum)
-     * @tparam Args Types of function arguments (must be convertible to FunctionValue, optionally with
-     *              FunctionResultHandler at the end)
-     * @param function_id Function identifier
-     * @param args Function arguments in order, optionally with FunctionResultHandler at the end
-     * @return true if the call was successfully submitted, false otherwise
+     * @tparam FunctionIdType 函数标识符类型（枚举）
+     * @tparam Args 函数参数类型（必须可转换为 FunctionValue，末尾可选 FunctionResultHandler）
+     * @param function_id 函数标识符
+     * @param args 函数参数列表，末尾可选 FunctionResultHandler
+     * @return true 调用提交成功，false 调用提交失败
      *
-     * @note Arguments are packed into std::vector<FunctionValue> in the order provided
-     * @note All arguments (except optional FunctionResultHandler) must satisfy ConvertibleToFunctionValue concept
-     * @note This overload is not used when the first argument is FunctionParameterMap or boost::json::object
+     * @note 参数按顺序打包到 std::vector<FunctionValue> 中
+     * @note 所有参数（除可选的 FunctionResultHandler 外）必须满足 ConvertibleToFunctionValue 概念
+     * @note 当第一个参数是 FunctionParameterMap 或 boost::json::object 时不使用此重载
      *
      * @code{.cpp}
-     * // No arguments
+     * // 无参数
      * call_function_async(FunctionId::GetValue);
      *
-     * // With arguments
+     * // 带参数
      * call_function_async(FunctionId::Add, 1.0, 2.0);
      *
-     * // With handler
+     * // 带回调处理器
      * call_function_async(FunctionId::Add, 1.0, 2.0, [](FunctionResult &&result) {
-     *     // Handle result
+     *     // 处理结果
      * });
      * @endcode
      */
@@ -767,7 +973,7 @@ public:
     static bool call_function_async(FunctionIdType function_id, Args &&... args)
     {
         if constexpr (sizeof...(Args) == 0) {
-            // No arguments, use empty parameter list
+            // 无参数，使用空参数列表
             auto service_and_schema = get_service_and_schema(function_id);
             if (!service_and_schema) {
                 return false;
@@ -776,11 +982,11 @@ public:
 
             return service->call_function_async(function_schema->name, FunctionParameterMap{});
         } else {
-            // Check if last argument is FunctionResultHandler
+            // 检查最后一个参数是否为 FunctionResultHandler
             constexpr bool has_handler = IsFunctionResultHandler < std::tuple_element_t < sizeof...(Args) - 1, std::tuple<Args... >>>;
 
             if constexpr (has_handler) {
-                // Extract handler from last argument and forward the rest
+                // 从最后一个参数提取处理器，转发其余参数
                 return [&]<std::size_t... Is>(std::index_sequence<Is...>) -> bool {
                     auto args_tuple = std::forward_as_tuple(std::forward<Args>(args)...);
                     auto handler = std::get < sizeof...(Args) - 1 > (args_tuple);
@@ -794,11 +1000,11 @@ public:
 
                     if constexpr (sizeof...(Is) == 0)
                     {
-                        // Only handler, no parameters
+                        // 只有处理器，无参数
                         return service->call_function_async(function_schema->name, FunctionParameterMap{}, handler);
                     } else
                     {
-                        // Pack arguments into std::vector<FunctionValue> (excluding last handler)
+                        // 将参数打包到 std::vector<FunctionValue>（排除最后一个 handler）
                         std::vector<FunctionValue> parameters_values;
                         parameters_values.reserve(sizeof...(Is));
                         (parameters_values.emplace_back(std::get<Is>(std::move(args_tuple))), ...);
@@ -807,7 +1013,7 @@ public:
                     }
                 }(std::make_index_sequence < sizeof...(Args) - 1 > {});
             } else {
-                // No handler specified
+                // 未指定处理器
                 static_assert(
                     (ConvertibleToFunctionValue<Args> &&...), "All arguments must be convertible to FunctionValue"
                 );
@@ -818,7 +1024,7 @@ public:
                 }
                 auto &[service, function_schema] = *service_and_schema;
 
-                // Pack arguments into std::vector<FunctionValue>
+                // 将参数打包到 std::vector<FunctionValue>
                 std::vector<FunctionValue> parameters_values;
                 parameters_values.reserve(sizeof...(Args));
                 (parameters_values.emplace_back(std::forward<Args>(args)), ...);
@@ -829,17 +1035,17 @@ public:
     }
 
     /**
-     * @brief Subscribe to an event with a raw SignalSlot
+     * @brief 使用原始 SignalSlot 订阅事件
      *
-     * @tparam EventIdType Type of the event identifier (enum)
-     * @param event_id Event identifier
-     * @param slot Signal slot function with signature: void(const std::string &event_name, const EventItemMap &event_items)
-     * @return EventRegistry::SignalConnection Connection object (scoped, automatically unsubscribes on destruction)
+     * @tparam EventIdType 事件标识符类型（枚举）
+     * @param event_id 事件标识符
+     * @param slot 信号槽函数，签名为: void(const std::string &event_name, const EventItemMap &event_items)
+     * @return EventRegistry::SignalConnection 连接对象（作用域对象，析构时自动取消订阅）
      *
      * @code{.cpp}
      * auto conn = subscribe_event(EventId::ValueChanged,
      *     [](const std::string &event_name, const EventItemMap &items) {
-     *         // Handle event with raw items directly
+     *         // 直接处理原始 items
      *     });
      * @endcode
      */
@@ -859,35 +1065,34 @@ public:
     }
 
     /**
-     * @brief Subscribe to an event with automatic parameter extraction
+     * @brief 使用自动参数提取订阅事件
      *
-     * @tparam EventIdType Type of the event identifier (enum)
-     * @tparam Callable Type of the callable object (lambda, function, std::function, etc.)
-     * Event identifier is passed as `event_id`.
-     * Callable object is passed as `callback`, with first parameter as event_name and remaining parameters
-     * matching the event schema order.
-     * @return EventRegistry::SignalConnection Connection object (scoped, automatically unsubscribes on destruction)
+     * @tparam EventIdType 事件标识符类型（枚举）
+     * @tparam Callable 可调用对象类型（lambda、函数、std::function 等）
+     * @param event_id 事件标识符
+     * @param callback 回调函数，第一个参数为 event_name，其余参数按事件 Schema 顺序匹配
+     * @return EventRegistry::SignalConnection 连接对象（作用域对象，析构时自动取消订阅）
      *
-     * @note REQUIRED: First parameter must be `std::string` or `std::string_view` to receive `event_name`.
-     * @note Second parameter must not be `EventItemMap`; use the other overload for that case.
-     * @note Remaining parameters are extracted from `EventItemMap` based on the event-schema order.
-     * @note All non-`event_name` parameter types must satisfy the `ConvertibleToEventItem` concept.
-     * @note Parameter types must match the actual `EventItem` types in the map.
+     * @note REQUIRED: 第一个参数必须是 `std::string` 或 `std::string_view` 用于接收 `event_name`
+     * @note 第二个参数不能是 `EventItemMap`；如需直接访问原始 items，请使用另一个重载
+     * @note 剩余参数从 `EventItemMap` 中按事件 Schema 顺序提取
+     * @note 所有非 `event_name` 参数类型必须满足 `ConvertibleToEventItem` 概念
+     * @note 参数类型必须与 map 中的实际 `EventItem` 类型匹配
      *
      * @code{.cpp}
-     * // Event with two schema parameters: (string name, double value)
+     * // 事件有两个 Schema 参数: (string name, double value)
      * auto conn = subscribe_event(EventId::ValueChanged,
      *     [](const std::string &event_name, const std::string &name, double value) {
      *         std::cout << event_name << ": " << name << " = " << value << std::endl;
      *     });
      *
-     * // Event with no schema parameters, only event_name
+     * // 事件没有 Schema 参数，只有 event_name
      * auto conn = subscribe_event(EventId::Ready,
      *     [](const std::string &event_name) {
      *         std::cout << event_name << " triggered!" << std::endl;
      *     });
      *
-     * // Using string_view for event_name
+     * // 使用 string_view 作为 event_name
      * auto conn = subscribe_event(EventId::StatusChanged,
      *     [](std::string_view event_name, bool status) {
      *         std::cout << event_name << ": " << (status ? "ON" : "OFF") << std::endl;
@@ -906,17 +1111,17 @@ public:
             std::is_same_v<EventIdType, typename Derived::EventId>, "EventIdType must be Derived::EventId"
         );
 
-        // Get event schema to know parameter order
+        // 获取事件 Schema 以了解参数顺序
         auto event_schema = Derived::get_event_schema(event_id);
         if (!event_schema) {
             return EventRegistry::SignalConnection();
         }
 
-        // Validate parameter count: callable params (minus event_name) should match schema items
+        // 验证参数数量：可调用对象的参数（减去 event_name）应与 schema items 匹配
         constexpr size_t callable_params = callable_param_count_v<Callable>;
-        constexpr size_t expected_params_with_event_name = 1;  // event_name is mandatory
+        constexpr size_t expected_params_with_event_name = 1;  // event_name 是必需的
 
-        // Check if parameter count matches (callable_params should be schema_items + 1 for event_name)
+        // 检查参数数量是否匹配（callable_params 应该是 schema_items + 1（event_name））
         const size_t schema_items_count = event_schema->items.size();
         const size_t expected_callable_params = schema_items_count + expected_params_with_event_name;
 
@@ -930,16 +1135,16 @@ public:
             return EventRegistry::SignalConnection();
         }
 
-        // Create adapter that extracts parameters and calls user callback
+        // 创建适配器，提取参数并调用用户回调
         return subscribe_event_impl(event_id, event_schema, std::forward<Callable>(callback));
     }
 
     /**
-     * @brief Helper function to convert std::expected to FunctionResult
+     * @brief 将 std::expected 转换为 FunctionResult
      *
-     * @tparam T Return value type, can be void or any type convertible to FunctionValue
-     * @param[in] result std::expected object
-     * @return FunctionResult Converted result
+     * @tparam T 返回值类型，可以是 void 或任何可转换为 FunctionValue 的类型
+     * @param[in] result std::expected 对象
+     * @return FunctionResult 转换后的结果
      */
     template<typename T>
     static FunctionResult to_function_result(std::expected<T, std::string> &&result)
@@ -962,15 +1167,15 @@ public:
     }
 
     /**
-     * @brief Event monitor for monitoring and waiting for specific events
+     * @brief 事件监视器，用于监控和等待特定事件
      *
-     * @tparam EventIdValue The specific EventId enum value to monitor
+     * @tparam EventIdValue 要监控的特定 EventId 枚举值
      *
      * @code{.cpp}
-     * // Create a monitor for WiFi GeneralEventHappened
+     * // 创建 WiFi GeneralEventHappened 事件的监视器
      * WifiHelper::EventMonitor<WifiHelper::EventId::GeneralEventHappened> monitor;
      * monitor.start();
-     * // ... trigger some action ...
+     * // ... 触发某些操作 ...
      * bool got_event = monitor.wait_for(std::vector<service::EventItem>{"Connected", false}, 5000);
      * monitor.stop();
      * @endcode
@@ -990,8 +1195,8 @@ public:
         EventMonitor &operator=(EventMonitor &&) = default;
 
         /**
-         * @brief Start monitoring for events
-         * @return true if successfully started monitoring, false if already monitoring or failed
+         * @brief 开始监控事件
+         * @return true 成功开始监控，false 已在监控或失败
          */
         bool start()
         {
@@ -1016,7 +1221,7 @@ public:
         }
 
         /**
-         * @brief Stop monitoring for events
+         * @brief 停止监控事件
          */
         void stop()
         {
@@ -1033,7 +1238,7 @@ public:
         }
 
         /**
-         * @brief Clear all received events
+         * @brief 清除所有已接收的事件
          */
         void clear()
         {
@@ -1042,11 +1247,11 @@ public:
         }
 
         /**
-         * @brief Wait for an event containing specific items
+         * @brief 等待包含特定项的事件
          *
-         * @param expected_items The expected items to find
-         * @param timeout_ms Maximum time to wait in milliseconds
-         * @return true if matching items were received, false on timeout
+         * @param expected_items 期望找到的项
+         * @param timeout_ms 最大等待时间（毫秒）
+         * @return true 收到匹配的项，false 超时
          */
         bool wait_for(const ReceivedItmes &expected_items, uint32_t timeout_ms)
         {
@@ -1072,10 +1277,10 @@ public:
         }
 
         /**
-         * @brief Wait for any event to be received within a timeout period
+         * @brief 在超时时间内等待任何事件
          *
-         * @param timeout_ms Maximum time to wait in milliseconds
-         * @return true if any event was received, false on timeout
+         * @param timeout_ms 最大等待时间（毫秒）
+         * @return true 收到任何事件，false 超时
          */
         bool wait_for_any(uint32_t timeout_ms)
         {
@@ -1092,8 +1297,8 @@ public:
         }
 
         /**
-         * @brief Get the number of received events
-         * @return Number of events received since start() or last clear()
+         * @brief 获取已接收事件的数量
+         * @return 自 start() 或上次 clear() 以来接收的事件数量
          */
         size_t get_count() const
         {
@@ -1102,10 +1307,10 @@ public:
         }
 
         /**
-         * @brief Check if specific items have been received
+         * @brief 检查是否收到特定的项
          *
-         * @param expected_items The expected items to find
-         * @return true if matching items exists in received items
+         * @param expected_items 期望找到的项
+         * @return true 在已接收项中找到匹配的项，false 未找到
          */
         bool has(const ReceivedItmes &expected_items) const
         {
@@ -1119,8 +1324,8 @@ public:
         }
 
         /**
-         * @brief Get all received events (unfiltered)
-         * @return Copy of all received events
+         * @brief 获取所有已接收的事件（未过滤）
+         * @return 所有已接收事件的副本
          */
         const std::vector<ReceivedItmes> &get_all() const
         {
@@ -1129,8 +1334,8 @@ public:
         }
 
         /**
-         * @brief Get the last received event
-         * @return std::optional containing the last received items, std::nullopt if no items were received
+         * @brief 获取最后一个接收的事件
+         * @return std::optional 包含最后接收的项，若未收到任何项则为 std::nullopt
          */
         std::optional<ReceivedItmes> get_last() const
         {
